@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <title>手勢大師：握拳變色與 3D 燈光</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #050505; font-family: sans-serif; }
+    #ui {
+      position: absolute;
+      top: 20px; left: 20px;
+      color: #fff; z-index: 10;
+      background: rgba(255, 255, 255, 0.1);
+      backdrop-filter: blur(5px);
+      padding: 20px; border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.2);
+    }
+    .highlight { color: #00ffcc; font-weight: bold; }
+  </style>
+</head>
+<body>
+
+  <div id="ui">
+    <div id="status">系統啟動中...</div>
+    <div id="shape-info">目前：方塊</div>
+    <div style="margin-top:10px; font-size: 0.9rem;">
+      ✊ <span class="highlight">握拳</span>：隨機變換顏色<br>
+      👌 <span class="highlight">捏合</span>：縮放物體<br>
+      ↔️ <span class="highlight">左右揮動</span>：切換形狀
+    </div>
+  </div>
+  
+  <video id="input_video" style="display:none"></video>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+  <script>
+    const videoElement = document.getElementById('input_video');
+    const statusDiv = document.getElementById('status');
+    const infoDiv = document.getElementById('shape-info');
+
+    // --- 1. Three.js 進階場景 (加入燈光) ---
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    // 加入環境光與打光
+    const ambientLight = new THREE.AmbientLight(0x404040, 2); 
+    scene.add(ambientLight);
+    const pointLight = new THREE.PointLight(0xffffff, 1);
+    pointLight.position.set(5, 5, 5);
+    scene.add(pointLight);
+
+    // 建立材質與形狀
+    const material = new THREE.MeshStandardMaterial({ color: 0x00ffcc, metalness: 0.7, roughness: 0.2 });
+    const shapes = [
+      new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), material),
+      new THREE.Mesh(new THREE.SphereGeometry(1.5, 32, 32), material),
+      new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.4, 100, 16), material) // 增加一個複雜扭結形狀
+    ];
+    const shapeNames = ["方塊", "球體", "幸運繩結"];
+
+    let currentIdx = 0;
+    let currentMesh = shapes[currentIdx];
+    scene.add(currentMesh);
+    camera.position.z = 5;
+
+    // --- 2. 邏輯判斷函式 ---
+    function getDistance(p1, p2) {
+      return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+    }
+
+    // 判斷是否握拳：檢查指尖是否低於手指根部 (y座標較大)
+    function isFist(hand) {
+      const tips = [8, 12, 16, 20]; // 食指、中指、無名指、小指尖
+      const bases = [5, 9, 13, 17]; // 對應的手指根部
+      return tips.every((tip, i) => hand[tip].y > hand[bases[i]].y);
+    }
+
+    // --- 3. MediaPipe 核心邏輯 ---
+    let lastColorTime = 0;
+    let lastSwitchTime = 0;
+
+    function onResults(results) {
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        statusDiv.innerText = "偵測成功";
+        const hand = results.multiHandLandmarks[0];
+
+        // A. 旋轉 (食指位置)
+        currentMesh.rotation.y = (hand[8].x - 0.5) * 8;
+        currentMesh.rotation.x = (hand[8].y - 0.5) * 8;
+
+        // B. 縮放 (拇指與食指距離)
+        const dist = getDistance(hand[4], hand[8]);
+        const s = Math.max(0.3, dist * 10);
+        currentMesh.scale.set(s, s, s);
+
+        // C. 握拳變色 (每 0.5 秒最多觸發一次)
+        const now = Date.now();
+        if (isFist(hand) && now - lastColorTime > 500) {
+          currentMesh.material.color.setHex(Math.random() * 0xffffff);
+          statusDiv.innerText = "✊ 偵測到握拳！變色！";
+          lastColorTime = now;
+        }
+
+        // D. 左右邊緣切換形狀
+        if (now - lastSwitchTime > 1000) {
+          if (hand[8].x < 0.1 || hand[8].x > 0.9) {
+            scene.remove(currentMesh);
+            currentIdx = (currentIdx + 1) % shapes.length;
+            currentMesh = shapes[currentIdx];
+            scene.add(currentMesh);
+            infoDiv.innerText = `目前：${shapeNames[currentIdx]}`;
+            lastSwitchTime = now;
+          }
+        }
+      } else {
+        statusDiv.innerText = "請將手放在鏡頭前";
+      }
+      renderer.render(scene, camera);
+    }
+
+    // --- 4. 初始化 ---
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.8 });
+    hands.onResults(onResults);
+
+    const cameraHelper = new Camera(videoElement, {
+      onFrame: async () => { await hands.send({image: videoElement}); },
+      width: 640, height: 480
+    });
+    cameraHelper.start();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
